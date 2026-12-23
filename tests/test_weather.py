@@ -15,13 +15,13 @@ _spec.loader.exec_module(weather)
 class DefaultLocationTest(unittest.TestCase):
     def setUp(self):
         self.loc = weather.LocationConfig(
-            name="示例旗",
-            short="示例旗",
-            aliases=["伊旗", "示例旗"],
-            label="中国 内蒙古 鄂尔多斯市 示例旗",
-            latitude=39.5644,
-            longitude=109.7481,
-            weather_cn_code="101080711",
+            name="示例市",
+            short="示例市",
+            aliases=["示例城", "示例市"],
+            label="中国 某省 示例市",
+            latitude=39.9042,
+            longitude=116.4074,
+            weather_cn_code="101010100",
         )
         self.settings = weather.WeatherSettings(default_location=self.loc)
 
@@ -29,8 +29,8 @@ class DefaultLocationTest(unittest.TestCase):
         self.assertIs(weather._match_default("", self.loc), self.loc)
 
     def test_exact_alias_matches(self):
-        self.assertIs(weather._match_default("伊旗", self.loc), self.loc)
-        self.assertIs(weather._match_default("示例旗", self.loc), self.loc)
+        self.assertIs(weather._match_default("示例城", self.loc), self.loc)
+        self.assertIs(weather._match_default("示例市", self.loc), self.loc)
 
     def test_other_city_does_not_match(self):
         self.assertIsNone(weather._match_default("北京", self.loc))
@@ -88,14 +88,14 @@ class ChinaWeatherParseTest(unittest.TestCase):
 
     def test_format_china_weather(self):
         text = weather.format_china_weather(
-            "示例旗",
+            "示例市",
             {"weather": "晴", "temp": "-5", "WD": "东南风", "WS": "2级", "SD": "44%", "aqi": "58"},
             {"ct_hint": "寒冷", "gm_hint": "易发"},
             [{"title": "寒潮蓝色预警"}],
             ["23日（今天） 多云 -1/-18℃"],
             ["周三（30日） 阴转多云 -5/-15℃"],
         )
-        self.assertIn("示例旗 | 中国天气网 weather.com.cn 实况", text)
+        self.assertIn("示例市 | 中国天气网 weather.com.cn 实况", text)
         self.assertIn("当前实况: 晴 -5°C 东南风/2级 湿度44% AQI 58", text)
         self.assertIn("预警: 寒潮蓝色预警", text)
         self.assertIn("生活指数: 穿衣寒冷；感冒易发", text)
@@ -107,8 +107,8 @@ class ChinaWeatherParseTest(unittest.TestCase):
 class RoutingTest(unittest.TestCase):
     def setUp(self):
         self.loc = weather.LocationConfig(
-            name="示例旗", short="示例旗", aliases=["伊旗"], label="示例旗",
-            latitude=39.5644, longitude=109.7481, weather_cn_code="101080711",
+            name="示例市", short="示例市", aliases=["示例城"], label="示例市",
+            latitude=39.9042, longitude=116.4074, weather_cn_code="101010100",
         )
         self.settings = weather.WeatherSettings(default_location=self.loc)
         self._orig_cn = weather.weather_china
@@ -121,14 +121,14 @@ class RoutingTest(unittest.TestCase):
         weather._open_meteo = self._orig_om
 
     def test_default_city_uses_china_weather(self):
-        self.assertEqual(weather.get_weather("伊旗", "", "", "", self.settings), "CN")
+        self.assertEqual(weather.get_weather("示例城", "", "", "", self.settings), "CN")
 
     def test_empty_city_uses_china_weather(self):
         self.assertEqual(weather.get_weather("", "", "", "", self.settings), "CN")
 
     def test_matching_coordinates_use_china_weather(self):
         self.assertEqual(
-            weather.get_weather("示例旗", "", "39.5644", "109.7481", self.settings), "CN"
+            weather.get_weather("示例市", "", "39.9042", "116.4074", self.settings), "CN"
         )
 
     def test_other_city_uses_open_meteo(self):
@@ -136,7 +136,7 @@ class RoutingTest(unittest.TestCase):
 
     def test_other_coordinates_use_open_meteo(self):
         self.assertEqual(
-            weather.get_weather("示例旗", "", "31.23", "121.47", self.settings), "OM"
+            weather.get_weather("示例市", "", "31.23", "121.47", self.settings), "OM"
         )
 
 

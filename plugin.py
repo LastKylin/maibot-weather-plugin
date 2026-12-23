@@ -156,13 +156,13 @@ class WeatherForecastPlugin(MaiBotPlugin):
             ToolParameterInfo(
                 name="latitude",
                 param_type=ToolParamType.STRING,
-                description="可选，十进制纬度，如 39.5644",
+                description="可选，十进制纬度；仅在已知精确坐标时填写",
                 required=False,
             ),
             ToolParameterInfo(
                 name="longitude",
                 param_type=ToolParamType.STRING,
-                description="可选，十进制经度，如 109.7481",
+                description="可选，十进制经度；仅在已知精确坐标时填写",
                 required=False,
             ),
         ],

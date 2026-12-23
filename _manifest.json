@@ -3,14 +3,17 @@
   "id": "lastkylin.weather-forecast",
   "version": "0.1.0",
   "name": "天气预报（中国天气网）",
-  "description": "把 weather_forecast 工具做成插件：默认地点用中国天气网（实况/7天/8-15天/生活指数/AQI），其他城市回退 Open-Meteo；启用时自动禁用内置同名工具。",
+  "description": "把 weather_forecast 工具做成插件：默认地点用中国天气网（实况/7天/8-15天/生活指数/AQI），其他城市回退 Open-Meteo。",
   "author": {
     "name": "LastKylin",
     "url": "https://github.com/LastKylin"
   },
   "license": "MIT",
   "urls": {
-    "repository": "https://github.com/LastKylin/maibot-weather-plugin"
+    "repository": "https://github.com/LastKylin/maibot-weather-plugin",
+    "homepage": "https://github.com/LastKylin/maibot-weather-plugin",
+    "documentation": "https://github.com/LastKylin/maibot-weather-plugin/blob/main/README.md",
+    "issues": "https://github.com/LastKylin/maibot-weather-plugin/issues"
   },
   "host_application": {
     "min_version": "1.4.0",
@@ -30,5 +33,5 @@
       "zh-CN"
     ]
   },
-  "plugin_type": "extension"
+  "plugin_type": "tool"
 }

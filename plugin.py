@@ -109,7 +109,11 @@ class WeatherForecastPlugin(MaiBotPlugin):
             )
             self.ctx.logger.info("已禁用内置 %s，由本插件提供同名工具", TOOL_NAME)
         except Exception as error:  # noqa: BLE001 - 禁用失败时仍注册工具，避免整插件不可用
-            self.ctx.logger.warning("禁用内置 %s 失败（可能出现同名工具）: %s", TOOL_NAME, error)
+            text = str(error)
+            if "内置工具" in text or "unknown builtin" in text.lower():
+                self.ctx.logger.info("内置 %s 已不存在，无需禁用", TOOL_NAME)
+            else:
+                self.ctx.logger.warning("禁用内置 %s 失败（可能出现同名工具）: %s", TOOL_NAME, error)
 
     async def _deactivate(self) -> None:
         try:

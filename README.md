@@ -1,0 +1,1 @@
+# maibot-weather-forecast

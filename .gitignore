@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+# MaiBot 运行时生成的插件配置（含本地地点设置）
+config.toml
+config_back/

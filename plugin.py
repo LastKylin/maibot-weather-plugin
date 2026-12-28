@@ -49,8 +49,8 @@ class DefaultLocationSection(PluginConfigBase):
         description="默认地点的别名列表；city 与之精确匹配时按默认地点处理",
     )
     label: str = Field(default="", description="输出中显示的地点标签（留空时用 name）")
-    latitude: Optional[float] = Field(default=None, description="默认地点纬度（可选）")
-    longitude: Optional[float] = Field(default=None, description="默认地点经度（可选）")
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90, description="默认地点纬度（可选）")
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180, description="默认地点经度（可选）")
     weather_cn_code: str = Field(
         default="",
         description="中国天气网区划码（9 位，101 开头，例如 101010100）；留空则不使用中国天气网",
@@ -85,12 +85,16 @@ class WeatherForecastPlugin(MaiBotPlugin):
 
     def _weather_settings(self) -> WeatherSettings:
         loc = self.config.default_location
+
+        def _text(value: Any) -> str:
+            return " ".join(str(value or "").split())
+
         return WeatherSettings(
             default_location=LocationConfig(
-                name=str(loc.name or ""),
-                short=str(loc.short or ""),
-                aliases=list(loc.aliases or []),
-                label=str(loc.label or ""),
+                name=_text(loc.name),
+                short=_text(loc.short),
+                aliases=[_text(alias) for alias in (loc.aliases or []) if _text(alias)],
+                label=_text(loc.label),
                 latitude=loc.latitude,
                 longitude=loc.longitude,
                 weather_cn_code=str(loc.weather_cn_code or "").strip(),
@@ -118,8 +122,13 @@ class WeatherForecastPlugin(MaiBotPlugin):
     async def _deactivate(self) -> None:
         try:
             await self.ctx.tool.remove_builtin_tool_block_rule(BLOCK_RULE_ID)
-        except Exception:  # noqa: BLE001 - 卸载阶段忽略清理错误
-            pass
+        except Exception as error:  # noqa: BLE001 - 卸载阶段不能因清理失败中断
+            # Still log it: a stale block rule would keep the builtin tool
+            # disabled after this plugin is gone, which is hard to diagnose.
+            try:
+                self.ctx.logger.warning("撤销内置 %s 禁用规则失败: %s", TOOL_NAME, error)
+            except Exception:  # noqa: BLE001 - 日志本身不可用时只能放弃
+                pass
 
     async def on_load(self) -> None:
         if self.config.plugin.enabled:
@@ -174,6 +183,8 @@ class WeatherForecastPlugin(MaiBotPlugin):
     async def weather_forecast(self, **kwargs: Any) -> dict[str, Any]:
         """查询天气并返回可直接交给模型的文本。"""
 
+        if not self.config.plugin.enabled:
+            return {"success": False, "error": "天气预报插件已在配置中禁用，勿编造天气结果。"}
         city = "" if kwargs.get("city") is None else str(kwargs.get("city"))
         region = "" if kwargs.get("region") is None else str(kwargs.get("region"))
         latitude = "" if kwargs.get("latitude") is None else str(kwargs.get("latitude"))

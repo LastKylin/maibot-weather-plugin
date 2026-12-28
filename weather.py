@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import re
 import urllib.parse
 import urllib.request
@@ -67,7 +68,8 @@ class WeatherSettings:
 # ---------------------------------------------------------------------------
 
 def _clean(value: Any, limit: int = 240) -> str:
-    return " ".join(str(value or "").split())[:limit]
+    # Note: 0 is a legitimate value (e.g. AQI 0), so only None means empty.
+    return " ".join(str("" if value is None else value).split())[:limit]
 
 
 def _strip_tags(value: Any) -> str:
@@ -112,8 +114,10 @@ def _jsonget(url: str, *, timeout: float = 8.0, **params: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 def _location_keys(loc: LocationConfig) -> List[str]:
+    # Config values may carry stray whitespace; city is cleaned the same way
+    # in get_weather(), so clean keys too or exact matching silently fails.
     keys = [loc.name, loc.short, *(loc.aliases or [])]
-    return [key for key in keys if key]
+    return [key for key in (_clean(key, 60) for key in keys) if key]
 
 
 def _location_configured(loc: Optional[LocationConfig]) -> bool:
@@ -228,33 +232,34 @@ def format_china_weather(
 ) -> str:
     """Format weather.com.cn payloads into plain text for the LLM."""
 
-    out = [f"{label} | 中国天气网 weather.com.cn 实况 {_clean(sk.get('date'), 30)} {_clean(sk.get('time'), 10)} 发布"]
+    out = [f"{_clean(label, 80)} | 中国天气网 weather.com.cn 实况 {_clean(sk.get('date'), 30)} {_clean(sk.get('time'), 10)} 发布"]
+    # Every upstream field goes through _clean(): this text is handed to an
+    # LLM, so embedded newlines/instructions must not survive formatting.
     current = []
     if sk.get("weather"):
-        current.append(str(sk["weather"]))
+        current.append(_clean(sk["weather"], 40))
     if sk.get("temp") not in (None, ""):
-        current.append(f"{sk['temp']}°C")
-    wind = _clean(sk.get("WD"), 20)
-    if sk.get("WS"):
-        wind += "/" + _clean(sk.get("WS"), 10)
+        current.append(f"{_clean(sk['temp'], 16)}°C")
+    wind_parts = [_clean(sk.get("WD"), 20), _clean(sk.get("WS"), 10)]
+    wind = "/".join(part for part in wind_parts if part)
     if sk.get("wse"):
         wind += f"（{_clean(sk.get('wse'), 16)}）"
     if wind:
         current.append(wind)
-    if sk.get("SD"):
-        current.append(f"湿度{sk['SD']}")
-    if sk.get("qy"):
-        current.append(f"气压{sk['qy']}hPa")
-    if sk.get("njd"):
-        current.append(f"能见度{sk['njd']}")
+    if sk.get("SD") not in (None, ""):
+        current.append(f"湿度{_clean(sk['SD'], 16)}")
+    if sk.get("qy") not in (None, ""):
+        current.append(f"气压{_clean(sk['qy'], 16)}hPa")
+    if sk.get("njd") not in (None, ""):
+        current.append(f"能见度{_clean(sk['njd'], 16)}")
     if sk.get("rain") not in (None, ""):
-        current.append(f"降水{sk['rain']}mm")
+        current.append(f"降水{_clean(sk['rain'], 16)}mm")
     if sk.get("rain24h") not in (None, ""):
-        current.append(f"24h降水{sk['rain24h']}mm")
-    if sk.get("aqi"):
-        aqi = f"AQI {sk['aqi']}"
-        if sk.get("aqi_pm25"):
-            aqi += f" PM2.5 {sk['aqi_pm25']}"
+        current.append(f"24h降水{_clean(sk['rain24h'], 16)}mm")
+    if sk.get("aqi") not in (None, ""):
+        aqi = f"AQI {_clean(sk['aqi'], 16)}"
+        if sk.get("aqi_pm25") not in (None, ""):
+            aqi += f" PM2.5 {_clean(sk['aqi_pm25'], 16)}"
         current.append(aqi)
     if current:
         out.append("当前实况: " + " ".join(current))
@@ -324,6 +329,30 @@ def weather_china(loc: LocationConfig, settings: WeatherSettings) -> str:
 # Open-Meteo fallback
 # ---------------------------------------------------------------------------
 
+# GeoNames admin1 names use the short form (内蒙古, 广西, 新疆, ...), while
+# users/models often pass the full autonomous-region name.
+_REGION_ALIASES = {
+    "内蒙古自治区": "内蒙古",
+    "广西壮族自治区": "广西",
+    "新疆维吾尔自治区": "新疆",
+    "宁夏回族自治区": "宁夏",
+    "西藏自治区": "西藏",
+    "香港特别行政区": "香港",
+    "澳门特别行政区": "澳门",
+}
+
+
+def _normalize_region(region: str) -> str:
+    text = _clean(region, 45)
+    if text in _REGION_ALIASES:
+        return _REGION_ALIASES[text]
+    return re.sub(r"(特别行政区|自治区|自治州|省|市|地区|盟)$", "", text).casefold()
+
+
+def _valid_coords(lat: float, lon: float) -> bool:
+    return math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180
+
+
 def _open_meteo(
     city: str,
     region: str,
@@ -335,62 +364,106 @@ def _open_meteo(
     timeout = settings.timeout_seconds
     coords = None
     label_text = ""
-    if str(latitude).strip() or str(longitude).strip():
+    lat_s = "" if latitude is None else str(latitude).strip()
+    lon_s = "" if longitude is None else str(longitude).strip()
+    if lat_s or lon_s:
+        if not (lat_s and lon_s):
+            raise WeatherError("latitude/longitude 需要同时提供")
         try:
-            lat = float(latitude)
-            lon = float(longitude)
-            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-                raise WeatherError("经纬度超出范围")
-            coords = (lat, lon)
-            label_text = city or "指定坐标"
+            lat = float(lat_s)
+            lon = float(lon_s)
         except (TypeError, ValueError):
             raise WeatherError("latitude/longitude 需要十进制数字") from None
+        if not _valid_coords(lat, lon):
+            raise WeatherError("经纬度超出范围")
+        coords = (lat, lon)
+        label_text = city or "指定坐标"
+    elif loc is not None and loc.latitude is not None and loc.longitude is not None:
+        # Default location (city omitted or an exact alias): its configured
+        # coordinates must be usable even when city is empty. Checking the
+        # city name first made the Open-Meteo fallback fail for exactly the
+        # most common call shape.
+        lat = float(loc.latitude)
+        lon = float(loc.longitude)
+        if not _valid_coords(lat, lon):
+            raise WeatherError("默认地点经纬度配置超出范围")
+        coords = (lat, lon)
+        label_text = _clean(loc.label or loc.name or city, 80)
     if coords is None:
-        if not (city and re.fullmatch(r"[\w .·'()-]+", city) and not re.search(r"[0-9_]", city)):
-            raise WeatherError("请提供城市或区县名称")
-        if loc and loc.latitude is not None and loc.longitude is not None:
-            coords = (float(loc.latitude), float(loc.longitude))
-            label_text = loc.label or loc.name or city
-        else:
-            short = re.sub(r"(特别行政区|自治县|自治旗|市|县|区|旗|盟)$", "", city) if len(city) > 2 else city
-            places: List[dict] = []
-            for term in dict.fromkeys([short, city]):
+        # Fall back to the default location's name for geocoding when the
+        # caller omitted city and no coordinates are configured.
+        effective_city = city or (_clean(loc.name or loc.short, 60) if loc is not None else "")
+        if not (
+            effective_city
+            and re.fullmatch(r"[\w .·'()-]+", effective_city)
+            and not re.search(r"[0-9_]", effective_city)
+        ):
+            raise WeatherError("请提供城市或区县名称，或为默认地点配置名称/经纬度")
+        short = (
+            re.sub(r"(特别行政区|自治县|自治旗|市|县|区|旗|盟)$", "", effective_city)
+            if len(effective_city) > 2
+            else effective_city
+        )
+        places: List[dict] = []
+        geocoding_failed = False
+        for term in dict.fromkeys([short, effective_city]):
+            try:
                 places = _jsonget(
                     "https://geocoding-api.open-meteo.com/v1/search",
                     timeout=timeout, name=term, count=10, language="zh", format="json",
-                ).get("results", [])
-                if places:
-                    break
+                ).get("results") or []
+            except Exception:
+                geocoding_failed = True
+                places = []
+                break
+            if places:
+                break
 
-            def _label(place: dict) -> str:
-                return " ".join(dict.fromkeys(place[k] for k in ("country", "admin1", "admin2", "name") if place.get(k)))
+        def _label(place: dict) -> str:
+            parts = [_clean(place[k], 60) for k in ("country", "admin1", "admin2", "name") if place.get(k)]
+            return " ".join(dict.fromkeys(part for part in parts if part))
 
-            if region:
-                r = re.sub(r"(省|市)$", "", region).casefold()
-                places = [p for p in places if r in _label(p).casefold()]
-            if not places:
-                try:
-                    raw = json.loads(
-                        fetch_text(
-                            "https://wttr.in/" + urllib.parse.quote(city) + "?format=j1",
-                            timeout=timeout,
-                        )
+        if region:
+            r = _normalize_region(region)
+            places = [
+                p for p in places
+                if r and any(
+                    r == part.casefold()
+                    or r.startswith(part.casefold())
+                    or part.casefold().startswith(r)
+                    for part in _label(p).split()
+                )
+            ]
+        if not places and not region:
+            # wttr.in cannot honour a region qualifier, so only use it when
+            # no region was given; otherwise it could silently pick a
+            # same-named place elsewhere.
+            try:
+                raw = json.loads(
+                    fetch_text(
+                        "https://wttr.in/" + urllib.parse.quote(effective_city) + "?format=j1",
+                        timeout=timeout,
                     )
-                    nearest = (raw.get("nearest_area") or [{}])[0]
-                    lat = float(nearest["latitude"])
-                    lon = float(nearest["longitude"])
-                    area = _clean(" ".join(x.get("value", "") for x in (nearest.get("areaName") or [])), 60)
-                    region_txt = " ".join(x.get("value", "") for x in (nearest.get("region") or []))
-                    coords = (lat, lon)
-                    label_text = " ".join(x for x in (region_txt, area) if x) or city
-                except Exception:
-                    coords = None
-            if coords is None:
-                if not places:
-                    raise WeatherError("未定位到该地，请确认城市名或补充省份")
-                place = places[0]
-                coords = (float(place["latitude"]), float(place["longitude"]))
-                label_text = _label(place)
+                )
+                nearest = (raw.get("nearest_area") or [{}])[0]
+                lat = float(nearest["latitude"])
+                lon = float(nearest["longitude"])
+                if not _valid_coords(lat, lon):
+                    raise WeatherError("经纬度超出范围")
+                area = _clean(" ".join(x.get("value", "") for x in (nearest.get("areaName") or [])), 60)
+                region_txt = _clean(" ".join(x.get("value", "") for x in (nearest.get("region") or [])), 60)
+                coords = (lat, lon)
+                label_text = " ".join(x for x in (region_txt, area) if x) or effective_city
+            except Exception:
+                coords = None
+        if coords is None:
+            if not places:
+                if geocoding_failed:
+                    raise WeatherError("地点定位服务暂不可用，请稍后重试")
+                raise WeatherError("未定位到该地，请确认城市名或补充省份")
+            place = places[0]
+            coords = (float(place["latitude"]), float(place["longitude"]))
+            label_text = _label(place)
     lat, lon = coords
     data = _jsonget(
         "https://api.open-meteo.com/v1/forecast",
@@ -442,9 +515,11 @@ def _open_meteo(
         start = next((i for i, t in enumerate(hours) if t[:13] >= cur_hour), 0)
         segments = []
         for i in range(start, min(start + 12, len(hours)), 3):
+            prob = hourly["precipitation_probability"][i]
             segments.append(
                 f"{hours[i][11:16]} {WEATHER_CODES.get(hourly['weather_code'][i], '')} "
-                f"{hourly['temperature_2m'][i]}°C 降水{hourly['precipitation_probability'][i]}% "
+                f"{hourly['temperature_2m'][i]}°C "
+                "降水" + ("未知" if prob is None else str(prob) + "%") + " "
                 f"风{hourly['wind_speed_10m'][i]}km/h"
             )
         if segments:
@@ -455,11 +530,15 @@ def _open_meteo(
             timeout=timeout, latitude=lat, longitude=lon, timezone="auto",
             current="pm2_5,pm10,us_aqi",
         )
-        aqo = aq.get("current", {})
+        aqo = aq.get("current") or {}
         if aqo:
+            def _aq(key: str) -> Any:
+                value = aqo.get(key)
+                return "?" if value is None else value
+
             out.append(
-                f"空气质量 AQI {aqo.get('us_aqi', '?')} PM2.5 {aqo.get('pm2_5', '?')}μg/m³ "
-                f"PM10 {aqo.get('pm10', '?')}μg/m³"
+                f"空气质量 AQI {_aq('us_aqi')} PM2.5 {_aq('pm2_5')}μg/m³ "
+                f"PM10 {_aq('pm10')}μg/m³"
             )
     except Exception:
         pass
@@ -512,6 +591,10 @@ def get_weather(
             except Exception:
                 if not settings.open_meteo_fallback:
                     raise
-    if loc and settings.prefer_china_weather and (loc.weather_cn_code or "").strip() and not settings.open_meteo_fallback:
-        return weather_china(loc, settings)
+                # Fall through to Open-Meteo below.
+    # Coordinates away from the default location (or invalid ones) are not a
+    # "fallback" case: Open-Meteo is the primary source for them, and it
+    # validates the coordinates. open_meteo_fallback only governs whether a
+    # China Weather failure may fall back, so it must not resurrect the
+    # default location here.
     return _open_meteo(city, region, lat_s, lon_s, settings, loc)

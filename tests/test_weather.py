@@ -140,5 +140,137 @@ class RoutingTest(unittest.TestCase):
         )
 
 
+def _fake_forecast():
+    return {
+        "timezone": "Asia/Shanghai",
+        "current": {
+            "time": "2026-12-28T16:00", "weather_code": 0, "temperature_2m": 1.0,
+            "apparent_temperature": 0.0, "relative_humidity_2m": 40,
+            "wind_speed_10m": 5.0, "wind_direction_10m": 90, "precipitation": 0.0,
+            "cloud_cover": 0, "surface_pressure": 1000.0,
+        },
+        "daily": {
+            "time": ["2026-12-28"], "weather_code": [0],
+            "temperature_2m_max": [2.0], "temperature_2m_min": [-5.0],
+            "precipitation_probability_max": [None], "precipitation_sum": [0.0],
+            "sunrise": ["2026-12-28T07:00"], "sunset": ["2026-12-28T17:00"],
+            "uv_index_max": [1.0],
+        },
+        "hourly": {
+            "time": ["2026-12-28T16:00"], "weather_code": [0],
+            "temperature_2m": [1.0], "precipitation_probability": [None],
+            "wind_speed_10m": [5.0],
+        },
+    }
+
+
+class FallbackRegressionTest(unittest.TestCase):
+    """Regressions for the default-location fallback paths.
+
+    These deliberately do not mock _open_meteo wholesale: that is how the
+    empty-city bug slipped through the routing tests.
+    """
+
+    def setUp(self):
+        self.loc = weather.LocationConfig(
+            name="示例市", short="示例市", aliases=["示例城"], label="中国 某省 示例市",
+            latitude=39.9042, longitude=116.4074, weather_cn_code="101010100",
+        )
+        self._orig_jsonget = weather._jsonget
+        self._orig_cn = weather.weather_china
+        self.calls = []
+
+        def fake_jsonget(url, timeout=8.0, **params):
+            self.calls.append((url, params))
+            if "air-quality" in url:
+                return {"current": {"us_aqi": None, "pm2_5": 3.0, "pm10": 5.0}}
+            return _fake_forecast()
+
+        weather._jsonget = fake_jsonget
+
+    def tearDown(self):
+        weather._jsonget = self._orig_jsonget
+        weather.weather_china = self._orig_cn
+
+    def test_empty_city_default_coords_without_china_weather(self):
+        settings = weather.WeatherSettings(
+            default_location=self.loc, prefer_china_weather=False
+        )
+        text = weather.get_weather("", "", "", "", settings)
+        self.assertIn("示例市", text)
+        forecast = [params for url, params in self.calls if "forecast" in url]
+        self.assertEqual(forecast[0]["latitude"], 39.9042)
+        self.assertEqual(forecast[0]["longitude"], 116.4074)
+        self.assertIn("降水未知", text)
+        self.assertNotIn("None%", text)
+
+    def test_empty_city_china_weather_failure_falls_back(self):
+        def boom(loc, settings):
+            raise weather.WeatherError("CN down")
+
+        weather.weather_china = boom
+        settings = weather.WeatherSettings(default_location=self.loc)
+        text = weather.get_weather("", "", "", "", settings)
+        self.assertIn("Open-Meteo", text)
+
+    def test_far_coordinates_ignore_fallback_switch(self):
+        weather.weather_china = lambda loc, st: "CN"
+        settings = weather.WeatherSettings(
+            default_location=self.loc, open_meteo_fallback=False
+        )
+        text = weather.get_weather("示例市", "", "31.23", "121.47", settings)
+        self.assertNotEqual(text, "CN")
+        self.assertIn("Open-Meteo", text)
+
+    def test_invalid_coordinates_error_even_without_fallback(self):
+        weather.weather_china = lambda loc, st: "CN"
+        settings = weather.WeatherSettings(
+            default_location=self.loc, open_meteo_fallback=False
+        )
+        with self.assertRaises(weather.WeatherError):
+            weather.get_weather("示例市", "", "abc", "121.47", settings)
+        with self.assertRaises(weather.WeatherError):
+            weather.get_weather("示例市", "", "999", "121.47", settings)
+        with self.assertRaises(weather.WeatherError):
+            weather.get_weather("北京", "", "39.9", "", settings)
+
+    def test_region_autonomous_region_names(self):
+        self.assertEqual(weather._normalize_region("内蒙古自治区"), "内蒙古")
+        self.assertEqual(weather._normalize_region("广西壮族自治区"), "广西")
+        self.assertEqual(weather._normalize_region("新疆维吾尔自治区"), "新疆")
+        self.assertEqual(weather._normalize_region("广东省"), "广东")
+
+    def test_region_filter_matches_autonomous_region(self):
+        def fake_jsonget(url, timeout=8.0, **params):
+            if "geocoding" in url:
+                return {"results": [{
+                    "name": "呼和浩特", "country": "中国", "admin1": "内蒙古",
+                    "latitude": 40.84, "longitude": 111.75,
+                }]}
+            if "air-quality" in url:
+                return {"current": {}}
+            return _fake_forecast()
+
+        weather._jsonget = fake_jsonget
+        text = weather._open_meteo(
+            "呼和浩特", "内蒙古自治区", "", "", weather.WeatherSettings(), None
+        )
+        self.assertIn("呼和浩特", text)
+
+    def test_config_whitespace_still_matches_default(self):
+        loc = weather.LocationConfig(name=" 示例市 ", aliases=[" 示例城 "])
+        self.assertIs(weather._match_default("示例市", loc), loc)
+        self.assertIs(weather._match_default("示例城", loc), loc)
+
+    def test_format_cleans_upstream_fields_and_zero_aqi(self):
+        text = weather.format_china_weather(
+            "示例市",
+            {"weather": "晴\n第二行", "temp": "-5", "WS": "2级", "aqi": 0},
+            {}, [], [], [],
+        )
+        self.assertIn("当前实况: 晴 第二行 -5°C 2级 AQI 0", text)
+        self.assertNotIn("/2级", text)
+
+
 if __name__ == "__main__":
     unittest.main()
